@@ -1,9 +1,15 @@
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "src"))
+from build_dataset import build
+
 import duckdb
 
 # ── 建库建表：从预处理产物导入（data/movielens.duckdb 自动生成） ──
-con = duckdb.connect("data/movielens.duckdb")
-con.execute("CREATE OR REPLACE TABLE ratings AS SELECT * FROM 'data/processed/ratings_clean.parquet'")
-con.execute("CREATE OR REPLACE TABLE movies  AS SELECT * FROM 'data/processed/movies_feat.parquet'")
+build("movielens")
+con = duckdb.connect(str(ROOT / "data" / "movielens.duckdb"))
 
 print("=== 建表完成，库中表清单 ===")
 print(con.sql("SHOW TABLES").df().to_string(index=False))

@@ -1,16 +1,30 @@
 import pandas as pd
 from pathlib import Path
+import sys
+import io
 
-DATA = Path(r"C:\Users\LEGION\PycharmProjects\multi-agent-search\data")
-ratings = pd.read_csv(DATA / "ml-latest-small/ratings.csv")
-movies  = pd.read_csv(DATA / "ml-latest-small/movies.csv")
+if hasattr(sys.stdout, "buffer"):
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "src"))
+from dataset_contract import load_dataset
+
+dataset = load_dataset("movielens")
+DATA = dataset.spec.root.parent
+ratings = dataset.load_interactions().rename(columns={
+    "user_id": "userId", "item_id": "movieId", "event_time": "rated_at",
+})
+movies = dataset.load_items().rename(columns={
+    "item_id": "movieId", "tags": "genres",
+})
 
 # ① 清洗检查（预期全部通过，写进 PPT 对比页）
 assert ratings.isnull().sum().sum() == 0
 n_bad_genre = (movies["genres"] == "(no genres listed)").sum()   # 唯一"脏"点
 
 # ② 时间特征：时间戳 → 真实日期
-ratings["rated_at"] = pd.to_datetime(ratings["timestamp"], unit="s")
+ratings["timestamp"] = ratings["rated_at"].dt.as_unit("s").astype("int64")
 ratings["rated_year"] = ratings["rated_at"].dt.year
 
 # ③ genres 多热编码（W4 关联规则直接用）

@@ -1,9 +1,5 @@
 import os
 
-from dotenv import load_dotenv
-
-load_dotenv()   # 从项目根 .env 读取 DEEPSEEK_API_KEY
-
 from typing import Annotated
 from typing_extensions import TypedDict
 from langchain_openai import ChatOpenAI
@@ -19,7 +15,7 @@ class State(TypedDict):
 llm = ChatOpenAI(
     model="deepseek-chat",
     base_url="https://api.deepseek.com/v1",
-    api_key=os.getenv("DEEPSEEK_API_KEY"),
+    api_key=os.environ["DEEPSEEK_API_KEY"],
 )
 
 # ── ② Node：一个节点 = 一个 Agent，读 State、写 State ──

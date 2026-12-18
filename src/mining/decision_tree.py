@@ -21,7 +21,7 @@ from sklearn.model_selection import train_test_split, cross_val_score
 from sklearn.tree import DecisionTreeClassifier, plot_tree
 from sklearn.metrics import confusion_matrix, classification_report
 
-ROOT = Path(r"C:\Users\LEGION\PycharmProjects\multi-agent-search")
+ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "outputs" / "w3" / "user_clusters.csv"
 OUT = ROOT / "outputs" / "w4"
 

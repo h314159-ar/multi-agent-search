@@ -1,0 +1,26 @@
+{
+  "id": "books",
+  "name": "图书阅读 · 合成演示数据",
+  "version": "1",
+  "root": "examples/books",
+  "files": {
+    "interactions": "events.csv",
+    "items": "books.csv"
+  },
+  "columns": {
+    "user_id": "reader",
+    "item_id": "isbn",
+    "rating": "score",
+    "title": "book",
+    "tags": "topics"
+  },
+  "rating": {
+    "min": 1,
+    "max": 5
+  },
+  "capabilities": {
+    "rating_query": true,
+    "user_clustering": true,
+    "tag_rules": true
+  }
+}

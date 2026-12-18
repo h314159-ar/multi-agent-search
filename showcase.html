@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MovieLens · 电影数据研究室</title>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>数据分析工作台</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f7f6f1;color:#242923;font:16px/1.65 Geist,"Microsoft YaHei",sans-serif}
 header,main{max-width:1040px;margin:auto;padding:0 5%}header{display:flex;align-items:center;justify-content:space-between;min-height:80px;border-bottom:1px solid #cbcfc2}
@@ -13,5 +13,56 @@ button{background:#2a3329;color:white;border:0;cursor:pointer}button:hover{backg
 h2{font-size:clamp(21px,3vw,30px);line-height:1.45}dl{background:#eff2ea;display:grid;grid-template-columns:repeat(3,1fr);padding:16px;gap:10px}dt,small{color:#596450}dd{margin:2px 0;font:600 19px monospace}
 pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}details{border-top:1px solid #ddd;padding:14px 0}summary{cursor:pointer;font-weight:600}
 @media(max-width:500px){header{min-height:62px}.brand{font-size:20px}nav{gap:10px;font-size:14px}h1{margin-top:32px}select{margin-bottom:8px}dd{font-size:16px}}
-</style></head><body><header><span class="brand">MovieLens</span><nav aria-label="展示模式"><a href="/" {{replay_current}}>实验回放</a><a href="/ask" {{live_current}}>实时问答</a></nav></header>
-<main><h1>电影数据研究室</h1><p class="intro">查询电影评分、比较用户偏好，查看每次回答的证据与审查结果。</p><article>{{content}}</article></main></body></html>
+.tasks{flex-wrap:wrap;margin:18px 0;gap:8px}.tasks a{padding:6px 12px;border:1px solid #c6cdbf;border-radius:4px}.tasks a[aria-current=true]{background:#293d32;color:white}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(115px,1fr));gap:1px;background:#c9d4c6;margin:18px 0}.metrics section{background:#eef3ea;padding:16px}.metrics strong{display:block;font:600 25px Georgia,serif}
+.scroll{overflow:auto;margin:18px 0}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px 12px;border-bottom:1px solid #dbe1d9}th{background:#eef3ea}meter{width:min(55%,420px)}article{min-height:240px}a:focus-visible,button:focus-visible{outline:3px solid #45684f}
+.bars{display:grid;gap:10px;margin:18px 0}.bars div{display:grid;grid-template-columns:minmax(180px,1fr) minmax(100px,2fr) 42px;gap:10px;align-items:center}.bars span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bars b{font:14px monospace;text-align:right}.hero{display:grid;grid-template-columns:1.5fr 1fr;gap:20px;align-items:end;margin-bottom:24px}.eyebrow{text-transform:uppercase;letter-spacing:.14em;font:12px monospace;color:#66735e}.legend{border-left:3px solid #b9c6b2;padding:12px 16px;background:#f1f5ee}.status-pass{color:#285f39}.status-fail{color:#9b3d2d}.card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px}.card{border:1px solid #dbe1d9;padding:16px;background:#fbfcf9}.card h3{margin:0 0 4px}.muted{color:#667064}@media(max-width:700px){.hero{grid-template-columns:1fr}}
+
+body{background:#eef1ef;color:#1a2f31;font-family:"Microsoft YaHei",system-ui,sans-serif}
+header{max-width:none;justify-content:flex-start;gap:clamp(22px,6vw,96px);padding:0 max(5%,calc((100vw - 1100px)/2));background:#112f35;color:white}
+header a{color:#c8dad9;padding:10px 0}header a[aria-current]{color:white;border-color:#75c8ad}
+.brand{white-space:nowrap}.brand:before{border-color:#8aced0}main{max-width:1200px}
+h1{font-size:clamp(32px,4.5vw,57px);margin:36px 0 24px}article{border-top:3px solid #29766c;box-shadow:0 6px 24px #183e3c0a}
+.metrics section{background:#eef5f2}.metrics strong{font-family:Georgia,serif;font-variant-numeric:tabular-nums}
+.cap{color:#415d58;font-size:14px}.timeline{display:flex;flex-wrap:wrap;gap:12px;padding:0;list-style:none}
+.timeline li{background:#edf3f1;border-left:3px solid #41847a;padding:5px 10px}p[role=alert]{border-left:3px solid #9d4a32;background:#fff3e9;padding:12px}
+:focus-visible{outline:3px solid #167495;outline-offset:2px}
+@media(max-width:560px){header{flex-wrap:wrap;gap:0 18px;padding-block:8px}nav{flex-wrap:wrap}.bars div{grid-template-columns:minmax(80px,1fr) minmax(50px,1fr) 42px}dl{grid-template-columns:1fr}th,td{min-width:5em}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.distribution{max-width:800px;display:grid;gap:7px}.distribution div{display:grid;grid-template-columns:5ch 1fr 7ch;align-items:center;gap:12px;font-variant-numeric:tabular-nums}.distribution meter{width:100%;height:16px}.distribution b{text-align:right;font-size:14px}
+</style></head><body><header><span class="brand">数据研究室</span><nav aria-label="主导航">{{nav}}</nav></header>
+<main><h1>{{title}}</h1><article>{{content}}</article></main>
+<script>
+const field = document.querySelector('#question');
+if (field) {
+  const key = 'questions:' + field.form.elements.namedItem("dataset").value;
+  try {
+    const questions = JSON.parse(sessionStorage.getItem(key) || '[]');
+    const list = document.querySelector('#history');
+    if (!questions.length) list.textContent = '还没有提问记录。';
+    for (const q of questions) {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = q;
+      button.onclick = () => {field.value = q; field.focus();};
+      item.append(button);
+      list.append(item);
+    }
+    field.form.addEventListener('submit', () => {
+      const value = field.value.trim();
+      sessionStorage.setItem(key, JSON.stringify([value,...questions.filter(q=>q!==value)].slice(0,10)));
+    });
+  } catch {}
+}
+const exporter = document.querySelector('#export');
+if (exporter) exporter.onclick = () => {
+  const result = document.querySelector('#answer').cloneNode(true);
+  const contents = Array.from(result.querySelectorAll('h2,h3,p,dd,dt,pre,summary,li,tr')).map(el=>el.tagName==="TR" ? Array.from(el.cells).map(c=>c.textContent).join("\t") : el.textContent);
+  const url = URL.createObjectURL(new Blob([contents.join('\n')], {type:'text/plain;charset=utf-8'}));
+  const link = document.createElement('a');
+  link.href=url;
+  link.download='analysis-'+field.form.elements.namedItem("dataset").value+'.txt';
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+</script></body></html>

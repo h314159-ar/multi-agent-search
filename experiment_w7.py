@@ -78,7 +78,7 @@ SINGLE_SYSTEM = """你是单 Agent 数据分析助手，需要独立理解问题
 4. 用中文直接回答，先结论后细节，200 字以内。
 
 数据库规则：
-""" + ma.DATA_DICT.split("\n", 1)[1]
+""" + ma.data_dictionary().split("\n", 1)[1]
 
 
 def merge_update(state: dict, update: dict) -> None:

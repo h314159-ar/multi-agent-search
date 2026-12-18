@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).parent))          # 同目录导入工具�
 from mine_rules import (load_data, build_transactions, mine_rules,
                         format_rules, FINAL_MS)
 
-ROOT = Path(r"C:\Users\LEGION\PycharmProjects\multi-agent-search")
+ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "outputs" / "w4"
 CLUSTERS = ROOT / "outputs" / "w3" / "user_clusters.csv"
 TOP_SHOW = 8          # 每组展示/画图的前 N 条规则

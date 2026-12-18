@@ -14,8 +14,11 @@ W6 改造：
 3. 运行结果与并行耗时对比写入 outputs/w6/。
 4. W7 起额外保留原始工具证据，供外部实验直接审计，不改变内部回答流程。
 
-运行：dsp\Scripts\python multi_agent.py   （key 从 .env 自动读取）
+运行：dsp\Scripts\python multi_agent.py   （key 从 DEEPSEEK_API_KEY 环境变量读取）
 """
+from contextvars import ContextVar
+from functools import lru_cache
+from threading import Timer
 import asyncio
 import json
 import operator
@@ -27,9 +30,6 @@ from pathlib import Path
 from typing import Annotated, TypedDict
 
 import duckdb
-from dotenv import load_dotenv
-
-load_dotenv()
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "src" / "mining"))
@@ -40,20 +40,60 @@ from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.graph import StateGraph, START, END
 
-from knowledge_base import KnowledgeBase
+from knowledge_base import KnowledgeBase, DOCUMENTS
 from mining_tools import (get_cluster_profiles, get_association_rules,
                           get_decision_tree_summary)
 from trust_layer import (ToolResult, assign_fact_ids, audit_answer, fact_catalog_text,
                          hard_validate_numbers, render_fact_references, source_status,
                          invoked_routes, successful_routes)
+from dataset_contract import load_dataset
+
+DATASET = load_dataset()
+DATABASE_PATH = ROOT / "data" / f"{DATASET.spec.id}.duckdb"
 
 OUT = ROOT / "outputs" / "w6"
 OUT.mkdir(parents=True, exist_ok=True)
 
-llm = ChatOpenAI(model="deepseek-chat",
-                 base_url="https://api.deepseek.com/v1",
-                 api_key=os.getenv("DEEPSEEK_API_KEY"), temperature=0)
-kb = KnowledgeBase()
+selected_dataset = ContextVar("selected_dataset", default=DATASET.spec.id)
+
+
+def current_spec():
+    return load_dataset(selected_dataset.get()).spec
+
+
+class ModelClient:
+    @lru_cache(maxsize=1)
+    def client(self):
+        return ChatOpenAI(model="deepseek-chat", base_url="https://api.deepseek.com/v1",
+                          api_key=os.environ["DEEPSEEK_API_KEY"], temperature=0,
+                          timeout=45, max_retries=1)
+
+    def __getattr__(self, name):
+        return getattr(self.client(), name)
+
+
+@lru_cache(maxsize=16)
+def knowledge_for(dataset, version):
+    spec = load_dataset(dataset).spec
+    if (dataset, version) == ("movielens", "ml-latest-small"):
+        return KnowledgeBase()
+    docs = [doc for doc in DOCUMENTS if doc[0] == "architecture"]
+    docs.extend([
+        ("dataset", "当前数据来源", f"{spec.name}，版本 {version}。字段映射 {spec.columns}。"),
+        ("clusters", "工作台行为分组", "评价数与平均评分经标准化后执行两组 K-Means。"),
+        ("rules", "标签关联", "取高分行为中每人最常出现的三个标签。提升度衡量相对于后项基准概率的变化。"),
+    ])
+    return KnowledgeBase(documents=docs)
+
+
+class ActiveKnowledge:
+    def __getattr__(self, name):
+        spec = current_spec()
+        return getattr(knowledge_for(spec.id, spec.version), name)
+
+
+llm = ModelClient()
+kb = ActiveKnowledge()
 
 
 # ───────────────────────────── State ─────────────────────────────
@@ -63,6 +103,7 @@ def merge_dict(a: dict, b: dict) -> dict:
 
 class State(TypedDict):
     question: str
+    direct_sql: bool
     routes: list[str]
     evidences: Annotated[dict, merge_dict]
     tool_evidences: Annotated[dict, merge_dict]           # 成功/空结果原始证据，不含错误文本
@@ -76,6 +117,7 @@ class State(TypedDict):
     final: str                                            # 唯一用户可见输出
     block_reason: str
     elapsed_seconds: float
+    timings: Annotated[list[dict], operator.add]
     trace: Annotated[list[str], operator.add]
 
 
@@ -130,9 +172,24 @@ def _sql_facts(df, sql: str) -> list[dict]:
 
 
 def run_sql_result(sql: str) -> ToolResult:
-    con = duckdb.connect(str(ROOT / "data" / "movielens.duckdb"), read_only=True)
+    con = None
+    timer = None
     try:
-        df = con.execute(sql).fetch_df()
+        spec = current_spec()
+        path = ROOT / "data" / f"{spec.id}.duckdb"
+        con = duckdb.connect(str(path), read_only=True, config={
+            "enable_external_access": "false", "memory_limit": "256MB", "threads": "2"})
+        if con.execute("SELECT dataset_id, version FROM dataset_metadata").fetchone() != (spec.id, spec.version):
+            raise ValueError("数据库版本不匹配，请重新建库")
+        statements = con.extract_statements(sql)
+        if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
+            raise ValueError("仅接受一条 SELECT 查询")
+        timer = Timer(10, con.interrupt)
+        timer.start()
+        result = con.sql(statements[0].query).limit(10001)
+        df = result.df()
+        if len(df) > 10000:
+            raise ValueError("结果超过一万行，请先汇总或缩小查询范围")
         order = re.search(r"\bORDER\s+BY\s+(.+?)(?:\bLIMIT\b|$)", sql, re.I | re.S)
         sort_by = " ".join(order.group(1).strip().split()) if order else "未指定 ORDER BY"
         header = (f"完整查询结果共 {len(df)} 行；当前展示 {min(len(df), 15)} 行；"
@@ -149,7 +206,11 @@ def run_sql_result(sql: str) -> ToolResult:
         return ToolResult("run_sql", "error", f"SQL 执行失败：{exc}", {"sql": sql},
                           error=f"{type(exc).__name__}: {exc}")
     finally:
-        con.close()
+        if timer:
+            timer.cancel()
+            timer.join()
+        if con:
+            con.close()
 
 
 @tool
@@ -158,8 +219,21 @@ def run_sql(sql: str) -> str:
     return run_sql_result(sql).text
 
 
+def course_artifacts():
+    spec = current_spec()
+    return (spec.id, spec.version) == ("movielens", "ml-latest-small")
+
+
+def workbench_result(task, name, limit=15):
+    from src.workbench import analyze
+    frame = analyze(selected_dataset.get(), task).head(max(1, min(limit, 15)))
+    return ToolResult(name, "empty" if frame.empty else "success", frame.to_string(index=False))
+
+
 def cluster_profiles_result() -> ToolResult:
     try:
+        if not course_artifacts():
+            return workbench_result("clusters", "cluster_profiles")
         import pandas as pd
         profile = pd.read_csv(ROOT / "outputs" / "w3" / "cluster_profiles.csv")
         metrics = pd.read_csv(ROOT / "outputs" / "w3" / "k_metrics.csv")
@@ -197,6 +271,12 @@ def cluster_profiles() -> str:
 
 def association_rules_result(group: str = "all", top_n: int = 5) -> ToolResult:
     try:
+        if not course_artifacts():
+            if group != "all":
+                raise ValueError("当前数据集仅有全体用户规则")
+            return workbench_result("rules", "association_rules", top_n)
+        if group not in {"all", "heavy", "light"}:
+            raise ValueError("未知规则分组")
         text = get_association_rules(top_n=top_n, group=group)
         return ToolResult("association_rules", "success", text,
                           {"group": group, "top_n": top_n})
@@ -213,6 +293,8 @@ def association_rules(group: str = "all", top_n: int = 5) -> str:
 
 def decision_tree_result() -> ToolResult:
     try:
+        if not course_artifacts():
+            raise ValueError("当前数据集无匹配版本的分类实验")
         return ToolResult("decision_tree_summary", "success", get_decision_tree_summary())
     except Exception as exc:
         return ToolResult("decision_tree_summary", "error", f"决策树结果读取失败：{exc}",
@@ -252,13 +334,21 @@ def usable_raw_evidences(records: list[dict]) -> list[str]:
             if r.get("status") in ("success", "empty")]
 
 
-DATA_DICT = """你是数据检索 Agent，调用 run_sql 工具查 DuckDB 回答。
-表 ratings(userId,movieId,rating,timestamp,rated_at,rated_year)，100836 行。
-表 movies(movieId,title + 20 个类型 0/1 列：Action Adventure Animation Children
-Comedy Crime Documentary Drama Fantasy Film-Noir Horror IMAX Musical Mystery
-Romance Sci-Fi Thriller War Western)，9742 行，title 为英文。
-规则：必须调用工具查真数据；需要电影名/类型时 JOIN movies；写标准 DuckDB SQL。
-工具若注明「仅展示部分」，展示行数不等于结果总数；需要总数时必须用 COUNT 查询。"""
+GENRE_CATALOG_SQL = """SELECT count(*) AS genre_count,
+       array_to_string(list_sort(list(column_name)), '、') AS genre_names
+FROM information_schema.columns
+WHERE table_schema = 'main' AND table_name = 'movies'
+  AND column_name NOT IN ('movieId', 'title', '(no genres listed)')"""
+
+
+def data_dictionary():
+    spec = current_spec()
+    return f"""你是数据检索 Agent，调用 run_sql 工具查当前数据集回答。
+当前数据集：{spec.name}，版本：{spec.version}。
+标准表 interactions(user_id,item_id,rating,event_time,event_year) 和 items(item_id,title,各标签独热列)，可查询 information_schema.columns 获取实际列名。
+必须使用这两个标准表和标准字段，不要假设 MovieLens 专属表名或字段名。
+规则：必须调用工具查真数据，联合评分与条目信息时 JOIN items USING(item_id)。
+工具若注明「仅展示部分」，展示行数不等于结果总数，需要总数时必须用 COUNT 查询。"""
 
 
 async def tool_loop(messages: list, tools: list, max_rounds: int = 4) -> tuple[str, list[str], list[dict]]:
@@ -284,9 +374,11 @@ async def tool_loop(messages: list, tools: list, max_rounds: int = 4) -> tuple[s
 
 # ───────────────────────────── 节点 ─────────────────────────────
 async def planner(state: State) -> dict:
+    spec = current_spec()
     prompt = f"""你是多智能体系统的 Planner。判断用户问题需要哪些专家协作，只输出 JSON。
+当前数据集：{spec.name}（{spec.version}）。可用能力：{spec.capabilities}。
 可选专家：
-- "sql"：需要查询电影评分数据库（评分排行、数量统计、某电影/类型的评分等）
+- "sql"：需要查询当前数据集的评分、数量、条目等事实
 - "mining"：需要数据挖掘结论（用户分群、关联规则/偏好模式、评分者分类）
 - "rag"：需要方法论/概念解释（为什么选某参数、某指标含义、某算法原理、字段定义）
 可多选（1~3 个）。输出格式：{{"routes": ["sql"], "reason": "一句话理由"}}
@@ -311,7 +403,7 @@ def route_selector(state: State) -> list[str]:
 
 
 async def sql_agent(state: State) -> dict:
-    msgs = [SystemMessage(content=DATA_DICT),
+    msgs = [SystemMessage(content=data_dictionary()),
             HumanMessage(content=state["question"])]
     answer, log, records = await tool_loop(msgs, [run_sql])
     return {"evidences": {"sql": answer},
@@ -326,8 +418,13 @@ async def mining_agent(state: State) -> dict:
         "你是数据挖掘 Agent。根据用户问题选择合适的工具获取挖掘结论，"
         "可多次调用不同工具，最后用中文总结证据（保留关键数字）。")),
         HumanMessage(content=state["question"])]
-    answer, log, records = await tool_loop(msgs, [cluster_profiles, association_rules,
-                                                  decision_tree_summary])
+    caps = current_spec().capabilities
+    tools = [tool for enabled, tool in [
+        (caps.get("user_clustering"), cluster_profiles),
+        (caps.get("tag_rules"), association_rules),
+        (caps.get("behavior_classifier") and course_artifacts(), decision_tree_summary),
+    ] if enabled]
+    answer, log, records = await tool_loop(msgs, tools) if tools else ("此数据集未启用挖掘。", [], [])
     return {"evidences": {"mining": answer},
             "tool_evidences": {"mining": "\n\n".join(usable_raw_evidences(records))},
             "tool_records": records,
@@ -478,13 +575,94 @@ def after_critic(state: State) -> str:
 
 # ───────────────────────────── 构图 ─────────────────────────────
 graph = StateGraph(State)
-graph.add_node("planner", planner)
-graph.add_node("sql_agent", sql_agent)
-graph.add_node("mining_agent", mining_agent)
-graph.add_node("rag_agent", rag_agent)
-graph.add_node("synthesizer", synthesizer)
-graph.add_node("critic", critic)
-graph.add_edge(START, "planner")
+def timed_node(node):
+    async def measured(state):
+        start = time.perf_counter()
+        result = await node(state)
+        result["timings"] = [{"stage": node.__name__, "start": start,
+                              "seconds": time.perf_counter() - start}]
+        return result
+    return measured
+
+
+for node in (planner, sql_agent, mining_agent, rag_agent, synthesizer, critic):
+    graph.add_node(node.__name__, timed_node(node))
+
+
+def basic_query(question: str):
+    """只接管完整匹配的基础查询，带类型、时间等额外条件的问题继续交给 Planner。"""
+    q = re.sub(r"\s+", "", question).strip("？?。！!")
+    q = re.sub(r"^(?:请问|请告诉我|告诉我|请列出|列出)", "", q)
+    q = re.sub(r"^(?:MovieLens中|MovieLens里|数据集中|数据集里)", "", q, flags=re.I)
+    if re.fullmatch(r"(?:图书|书籍|条目|电影)?(?:的)?(?:有哪些标签|标签有哪些|类型有哪些|类型有多少种)", q) and selected_dataset.get() != "movielens":
+        return """SELECT column_name AS 标签 FROM information_schema.columns
+                  WHERE table_schema='main' AND table_name='items'
+                  AND column_name NOT IN ('item_id','title') ORDER BY column_name""", "条目标签"
+    if selected_dataset.get() != "movielens":
+        if re.fullmatch(r"(?:介绍一下|介绍|请介绍)?(?:当前)?数据集(?:的)?(?:规模|概况|概览|基本特征)(?:是什么|有哪些)?", q):
+            return """SELECT count(*) AS 评分数, count(DISTINCT user_id) AS 用户数,
+                      (SELECT count(*) FROM items) AS 条目数,
+                      min(rating) AS 最低分, max(rating) AS 最高分 FROM interactions""", "数据概况"
+        if re.fullmatch(r"(?:平均)?评分最高的(?:图书|书籍|书|条目)(?:有哪些|是什么|是哪本)?", q):
+            return """WITH stats AS (SELECT item_id,title,avg(rating) AS score,
+                      count(DISTINCT user_id) AS users FROM interactions JOIN items USING(item_id)
+                      GROUP BY item_id,title) SELECT title,score,users FROM stats
+                      WHERE score=(SELECT max(score) FROM stats) ORDER BY users DESC,item_id""", "平均分并列最高的条目"
+        return None
+    if re.fullmatch(r"(?:电影|影片)(?:有哪些类型|类型有哪些|有多少种类型)", q):
+        return GENRE_CATALOG_SQL, "电影类型标签"
+    if re.fullmatch(r"(?:介绍一下|介绍|请介绍)?(?:MovieLens)?数据集(?:的)?(?:规模|概况|基本特征)(?:是什么|有哪些)?", q, re.I):
+        return """SELECT count(*) AS 评分条数, count(DISTINCT userId) AS 评分用户数,
+                  (SELECT count(*) FROM movies) AS 收录电影数,
+                  count(DISTINCT movieId) AS 有评分的电影数,
+                  min(rating) AS 最低评分, max(rating) AS 最高评分 FROM ratings""", "评分数据概况"
+    rank = re.fullmatch(
+        r"(?:(?:评价人数|评分人数)(?:至少|不少于)(\d{1,7})人?[，,的]?)?"
+        r"(?:哪部电影(?:的)?|哪些电影(?:的)?)?(平均评分最高|评分最高|评价人数最多|评分人数最多)"
+        r"(?:的)?(?:前?(\d{1,2})部)?(?:电影|影片)?(?:是哪些|有哪些|是哪部|是什么)?", q)
+    if not rank:
+        return None
+    minimum, criterion, top = rank.groups()
+    if top is not None and not 1 <= int(top) <= 15:
+        return None
+    metric = "均分" if "最高" in criterion else "评价人数"
+    threshold = int(minimum or 1)
+    ranked = f"""WITH stats AS (
+        SELECT m.movieId, m.title AS 电影, avg(r.rating) AS 均分,
+               count(DISTINCT r.userId) AS 评价人数
+        FROM movies m JOIN ratings r USING (movieId)
+        GROUP BY m.movieId, m.title HAVING count(DISTINCT r.userId) >= {threshold}
+    ) SELECT 电影, round(均分, 3) AS 平均评分, 评价人数 FROM stats"""
+    if top is None:
+        ranked += f" WHERE {metric} = (SELECT max({metric}) FROM stats)"
+    ranked += f" ORDER BY {metric} DESC, 评价人数 DESC, movieId"
+    if top is not None:
+        ranked += f" LIMIT {int(top)}"
+    scope = f"至少 {threshold} 人评价" if minimum else "全部有评分的电影"
+    return ranked, f"{scope}中{criterion}的电影"
+
+
+async def direct_answer(state: State) -> dict:
+    sql, heading = basic_query(state["question"])
+    result = await asyncio.to_thread(run_sql_result, sql)
+    evidence = result.text if result.status in {"success", "empty"} else ""
+    if result.status == "success":
+        table = result.text.partition("\n")[2]
+        answer = f"{heading}（共 {result.row_count} 条，展示 {result.display_count} 条）\n\n{table}"
+    elif result.status == "empty":
+        answer = "没有符合这些条件的记录。"
+    else:
+        answer = "数据库查询未完成，暂时无法确认结果。"
+    return {"routes": ["sql"], "direct_sql": True, "tool_records": [result.to_record()],
+            "tool_evidences": {"sql": evidence}, "verdict": "PASS" if evidence else "FAIL",
+            "hard_check": "PASS" if evidence else "FAIL", "final": answer,
+            "trace": ["[数据库直查] " + heading]}
+
+
+graph.add_node("direct_answer", timed_node(direct_answer))
+graph.add_conditional_edges(START, lambda state: "direct_answer" if basic_query(state["question"])
+                            else "planner", ["direct_answer", "planner"])
+graph.add_edge("direct_answer", END)
 graph.add_conditional_edges("planner", route_selector,
                             ["sql_agent", "mining_agent", "rag_agent"])
 for node in ("sql_agent", "mining_agent", "rag_agent"):
@@ -503,6 +681,8 @@ def initial_state(question: str) -> dict:
 
 async def arun(question: str) -> State:
     print(f"\n{'=' * 66}\n问：{question}\n{'=' * 66}")
+    from src.workbench import analyze
+    await asyncio.to_thread(analyze, selected_dataset.get(), "overview")
     start = time.perf_counter()
     final_state = await app.ainvoke(initial_state(question))
     final_state["elapsed_seconds"] = time.perf_counter() - start
@@ -513,9 +693,13 @@ async def arun(question: str) -> State:
     return final_state
 
 
-def run(question: str) -> State:
+def run(question: str, dataset: str | None = None) -> State:
     """同步入口，保留 PyCharm 直接运行的使用方式。"""
-    return asyncio.run(arun(question))
+    token = selected_dataset.set(dataset or DATASET.spec.id)
+    try:
+        return asyncio.run(arun(question))
+    finally:
+        selected_dataset.reset(token)
 
 
 async def benchmark_parallel() -> dict:

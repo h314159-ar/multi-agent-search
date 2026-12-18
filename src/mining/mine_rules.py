@@ -11,10 +11,15 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from mlxtend.frequent_patterns import apriori, association_rules
 from mlxtend.preprocessing import TransactionEncoder
+import sys
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+from dataset_contract import load_dataset
 
 # ── 常量区：所有魔法值集中，main 里不再出现数字 ──
-DATA = Path(r"C:\Users\LEGION\PycharmProjects\multi-agent-search\data")
-OUT = Path(r"C:\Users\LEGION\PycharmProjects\multi-agent-search\outputs\w4")
+DATA = ROOT / "data"
+OUT = ROOT / "outputs" / "w4"
 RATING_THRESHOLD = 4.0
 TOP_K_GENRES = 3
 NO_GENRE = "(no genres listed)"
@@ -26,8 +31,13 @@ SCAN_MS = [0.03, 0.05, 0.08, 0.10, 0.15]
 
 # ── Step 1a：加载 ──
 def load_data(data_dir: Path = DATA) -> tuple[pd.DataFrame, pd.DataFrame]:
-    ratings = pd.read_csv(data_dir / "ml-latest-small/ratings.csv")
-    movies = pd.read_csv(data_dir / "ml-latest-small/movies.csv")
+    adapter = load_dataset("movielens")
+    ratings = adapter.load_interactions().rename(columns={
+        "user_id": "userId", "item_id": "movieId",
+    })
+    movies = adapter.load_items().rename(columns={
+        "item_id": "movieId", "tags": "genres",
+    })
     return ratings, movies
 
 

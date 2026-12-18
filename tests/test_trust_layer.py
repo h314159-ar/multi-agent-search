@@ -14,6 +14,15 @@ class TrustLayerTests(unittest.TestCase):
         cls.cluster_record = cls.cluster_result.to_record()
         cls.cluster_evidence = cls.cluster_result.text
 
+    def test_genre_catalog_survives_sql_preview(self):
+        result = ma.run_sql_result(ma.GENRE_CATALOG_SQL)
+        self.assertEqual(result.status, "success")
+        self.assertEqual(result.row_count, 1)
+        count = next(f for f in result.facts if f["metric"] == "genre_count")
+        self.assertEqual(count["value"], 19)
+        self.assertIn("Thriller、War、Western", result.text)
+        self.assertNotIn("(no genres listed)", result.text)
+
     def test_sql_statuses_and_display_metadata(self):
         success = ma.run_sql_result(
             "SELECT m.title, COUNT(*) AS n, AVG(r.rating) AS avg_rating "
@@ -33,6 +42,22 @@ class TrustLayerTests(unittest.TestCase):
         self.assertEqual(error.status, "error")
         self.assertNotIn(error.text, ma.usable_raw_evidences([error.to_record()]))
         self.assertEqual(source_status([], "sql"), "not_called")
+
+    def test_basic_questions_use_real_query_rows(self):
+        for question, expected in [
+            ("评分最高的电影", "5.0"),
+            ("评价人数至少100人，评分最高的电影", "Shawshank Redemption"),
+            ("评价人数最多的10部电影", "Forrest Gump"),
+            ("电影类型有哪些", "Western"),
+            ("数据集的基本特征", "100836"),
+        ]:
+            with self.subTest(question=question):
+                state = asyncio.run(ma.app.ainvoke(ma.initial_state(question)))
+                self.assertTrue(state["direct_sql"])
+                self.assertEqual(state["verdict"], "PASS")
+                self.assertIn(expected, state["final"])
+                self.assertIn(expected, state["tool_records"][0]["text"])
+        self.assertIsNone(ma.basic_query("评分最高的喜剧电影有哪些？同时解释筛选方法。"))
 
     def test_cluster_subject_swap_is_rejected(self):
         ok = audit_answer("轻度用户 532 人，重度用户 78 人。",

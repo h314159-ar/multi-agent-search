@@ -7,9 +7,7 @@ r"""W2 第 3 步：数据检索 Agent v1
 import os
 
 import duckdb
-from dotenv import load_dotenv
 
-load_dotenv()   # 从项目根 .env 读取 DEEPSEEK_API_KEY，不再依赖环境变量配置
 from typing import Annotated
 from typing_extensions import TypedDict
 from langchain_openai import ChatOpenAI
@@ -25,7 +23,7 @@ class State(TypedDict):
 llm = ChatOpenAI(
     model="deepseek-chat",
     base_url="https://api.deepseek.com/v1",
-    api_key=os.getenv("DEEPSEEK_API_KEY"),
+    api_key=os.environ["DEEPSEEK_API_KEY"],
 )
 
 # ── ② 工具：movie_stats → run_sql（查真数据） ──

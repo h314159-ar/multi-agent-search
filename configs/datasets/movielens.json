@@ -1,0 +1,35 @@
+{
+  "id": "movielens",
+  "name": "MovieLens ml-latest-small",
+  "version": "ml-latest-small",
+  "root": "data/ml-latest-small",
+  "files": {
+    "interactions": "ratings.csv",
+    "items": "movies.csv"
+  },
+  "columns": {
+    "user_id": "userId",
+    "item_id": "movieId",
+    "rating": "rating",
+    "event_time": "timestamp",
+    "title": "title",
+    "tags": "genres"
+  },
+  "rating": {
+    "min": 0.5,
+    "max": 5.0
+  },
+  "time": {
+    "unit": "s"
+  },
+  "capabilities": {
+    "rating_query": true,
+    "user_clustering": true,
+    "tag_rules": true,
+    "behavior_classifier": true
+  },
+  "sha256": {
+    "movies.csv": "5a5f32dd9bb3797b8e728a1b98958789d2b13f294a69fdfbc5727f8a9611aa07",
+    "ratings.csv": "aa289ca83157595d0df6aea1be6a4ded676ddc4385472e8313a8ed9805352646"
+  }
+}
